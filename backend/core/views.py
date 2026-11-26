@@ -1,0 +1,97 @@
+from datetime import timedelta
+from django.contrib.auth import login, logout, authenticate
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import viewsets
+from rest_framework.decorators import api_view, permission_classes, action
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from .engine import EngineProfile, schedule
+from .models import User, MindProfile, Goal, Task, ScheduleBlock, PlanProposal
+from .serializers import RegisterSerializer, LoginSerializer, ProfileSerializer, GoalSerializer, TaskSerializer, BlockSerializer, ProposalSerializer
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def health(request): return Response({"status": "ok", "database": "ok"})
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def register(request):
+    s = RegisterSerializer(data=request.data); s.is_valid(raise_exception=True); user = s.save(); login(request, user); MindProfile.objects.create(user=user)
+    return Response({"user": {"id": str(user.id), "email": user.email, "first_name": user.first_name}, "onboarding_complete": False}, status=201)
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def login_view(request):
+    s = LoginSerializer(data=request.data)
+    if not s.is_valid(): return Response({"error": {"code": "invalid_credentials", "message": "Invalid email or password"}}, status=401)
+    user = s.validated_data["user"]; login(request, user)
+    return Response({"user": {"id": str(user.id), "email": user.email, "first_name": user.first_name}, "onboarding_complete": bool(getattr(user.mind_profile, "completed_at", None))})
+
+@api_view(["POST"])
+def logout_view(request): logout(request); return Response(status=204)
+
+@api_view(["GET"])
+def me(request): return Response({"id": str(request.user.id), "email": request.user.email, "first_name": request.user.first_name, "onboarding_complete": bool(getattr(request.user.mind_profile, "completed_at", None))})
+
+@api_view(["GET", "PATCH"])
+def profile(request):
+    p = request.user.mind_profile
+    if request.method == "PATCH":
+        s = ProfileSerializer(p, data=request.data, partial=True); s.is_valid(raise_exception=True); s.save()
+    return Response(ProfileSerializer(p).data)
+
+class GoalViewSet(viewsets.ModelViewSet):
+    serializer_class = GoalSerializer
+    def get_queryset(self): return Goal.objects.filter(user=self.request.user).prefetch_related("tasks")
+    def perform_create(self, serializer): serializer.save(user=self.request.user)
+    @action(detail=True, methods=["post"])
+    def draft_plan(self, request, pk=None):
+        goal = self.get_object(); titles = [f"Define the outcome for {goal.title}", "Create the first small step", f"Make steady progress on {goal.title}", f"Review and finish {goal.title}"]
+        tasks = [{"title": x, "est_minutes": 25, "cognitive_load": 2, "priority": 2} for x in titles]
+        p = PlanProposal.objects.create(user=request.user, kind="goal_plan", summary=f"Draft a four-step plan for {goal.title}", payload={"goal_id": str(goal.id), "tasks": tasks}, preview={"added": tasks}, expires_at=timezone.now()+timedelta(minutes=30))
+        return Response(ProposalSerializer(p).data, status=201)
+
+class TaskViewSet(viewsets.ModelViewSet):
+    serializer_class = TaskSerializer
+    def get_queryset(self): return Task.objects.filter(goal__user=self.request.user)
+    def perform_create(self, serializer): serializer.save(goal=Goal.objects.get(pk=self.request.data["goal"], user=self.request.user))
+
+class BlockViewSet(viewsets.ModelViewSet):
+    serializer_class = BlockSerializer; http_method_names = ["get", "patch", "head", "options"]
+    def get_queryset(self): return ScheduleBlock.objects.filter(user=self.request.user).select_related("task", "task__goal")
+
+@api_view(["POST"])
+def propose_schedule(request):
+    p = request.user.mind_profile; goals = Goal.objects.filter(user=request.user, status="active")
+    if request.data.get("goal_id"): goals = goals.filter(id=request.data["goal_id"])
+    ep = EngineProfile(p.focus_minutes, p.start_friction, p.structure, p.stress_sensitivity, p.chronotype, p.daily_focus_cap)
+    blocks, unplaced = schedule(now=timezone.now(), tasks=list(Task.objects.filter(goal__in=goals, status__in=["todo", "in_progress"])), profile=ep)
+    payload = {"blocks": [{"task_id": str(x["task"].id), "start_at": x["start_at"].isoformat(), "end_at": x["end_at"].isoformat(), "technique": x["technique"], "reasons": x["reasons"]} for x in blocks], "unplaced": [{"task_id": str(x["task"].id), "minutes": x["minutes"], "reason": x["reason"]} for x in unplaced]}
+    proposal = PlanProposal.objects.create(user=request.user, kind="schedule", summary=f"Place {len(blocks)} sessions around your energy", payload=payload, preview={"added": payload["blocks"]}, expires_at=timezone.now()+timedelta(minutes=30))
+    return Response(ProposalSerializer(proposal).data, status=201)
+
+@api_view(["POST"])
+def proposal_accept(request, pk):
+    proposal = PlanProposal.objects.get(pk=pk, user=request.user)
+    if proposal.status != "pending": return Response({"error": {"code": "already_resolved", "message": "This proposal is already resolved."}}, status=409)
+    with transaction.atomic():
+        if proposal.kind == "goal_plan":
+            goal = Goal.objects.get(pk=proposal.payload["goal_id"], user=request.user)
+            for i, item in enumerate(proposal.payload["tasks"]): Task.objects.create(goal=goal, title=item["title"], est_minutes=item["est_minutes"], cognitive_load=item["cognitive_load"], priority=item["priority"], order=i)
+        else:
+            for item in proposal.payload["blocks"]:
+                task = Task.objects.get(pk=item["task_id"], goal__user=request.user)
+                ScheduleBlock.objects.create(user=request.user, task=task, start_at=item["start_at"], end_at=item["end_at"], technique=item["technique"], reasons=item["reasons"])
+        proposal.status = "applied"; proposal.save(update_fields=["status"])
+    return Response(ProposalSerializer(proposal).data)
+
+@api_view(["POST"])
+def proposal_reject(request, pk):
+    proposal = PlanProposal.objects.get(pk=pk, user=request.user); proposal.status = "rejected"; proposal.save(update_fields=["status"]); return Response(ProposalSerializer(proposal).data)
+
+@api_view(["GET"])
+def dashboard(request):
+    goals = Goal.objects.filter(user=request.user, status="active"); blocks = ScheduleBlock.objects.filter(user=request.user, start_at__date=timezone.localdate()).select_related("task", "task__goal")
+    return Response({"greeting": f"Good day, {request.user.first_name}.", "coach_line": "One small start is enough today.", "goals": GoalSerializer(goals, many=True).data, "today": BlockSerializer(blocks, many=True).data, "llm_mode": "offline"})
+
