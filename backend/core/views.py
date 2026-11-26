@@ -19,6 +19,34 @@ def health(request): return Response({"status": "ok", "database": "ok"})
 @permission_classes([AllowAny])
 def csrf(request): return Response({"csrfToken": get_token(request)})
 
+QUESTIONS = [
+    {"id": "energy", "text": "When is your mind sharpest?", "options": [{"label": "Early morning", "value": "lark"}, {"label": "Late morning", "value": "middle"}, {"label": "At night", "value": "owl"}]},
+    {"id": "focus", "text": "Your attention usually drifts after…", "options": [{"label": "15 minutes", "value": 15}, {"label": "25 minutes", "value": 25}, {"label": "45 minutes", "value": 45}, {"label": "An hour", "value": 60}]},
+    {"id": "starting", "text": "When a task feels important, you…", "options": [{"label": "Start right away", "value": 15}, {"label": "Work steadily", "value": 45}, {"label": "Struggle to begin", "value": 85}]},
+    {"id": "structure", "text": "Your ideal day is…", "options": [{"label": "Planned by the hour", "value": 85}, {"label": "A short list", "value": 55}, {"label": "Open and flexible", "value": 20}]},
+    {"id": "coach", "text": "When you miss a day, what helps?", "options": [{"label": "A kind reset", "value": "gentle"}, {"label": "Facts and a fix", "value": "balanced"}, {"label": "A firm push", "value": "strict"}]},
+]
+
+@api_view(["GET"])
+def onboarding_questions(request): return Response({"questions": QUESTIONS})
+
+def profile_from_answers(answers):
+    profile = {"chronotype": answers.get("energy", "middle"), "focus_minutes": int(answers.get("focus", 25)), "start_friction": int(answers.get("starting", 50)), "structure": int(answers.get("structure", 50)), "coaching_style": answers.get("coach", "balanced")}
+    profile["type_code"] = ("E" if profile["structure"] >= 50 else "I") + ("N" if profile["start_friction"] >= 50 else "S") + ("F" if profile["coaching_style"] == "gentle" else "T") + ("J" if profile["structure"] >= 50 else "P")
+    return profile
+
+@api_view(["POST"])
+def onboarding_preview(request): return Response(profile_from_answers(request.data.get("answers", {})))
+
+@api_view(["POST"])
+def onboarding_complete(request):
+    profile = request.user.mind_profile; values = profile_from_answers(request.data.get("answers", {})); basics = request.data.get("basics", {})
+    for key, value in values.items(): setattr(profile, key, value)
+    for key in ["city", "timezone"]:
+        if basics.get(key): setattr(profile, key, str(basics[key])[:64])
+    profile.completed_at = timezone.now(); profile.save()
+    return Response(ProfileSerializer(profile).data)
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def register(request):
