@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" role="img" aria-label="MindWeave">
+  <rect width="48" height="48" rx="14" fill="#3b3a8f"/>
+  <path d="M11 16c7-8 19-8 26 0M11 32c7 8 19 8 26 0M16 11c-8 7-8 19 0 26M32 11c8 7 8 19 0 26" fill="none" stroke="#fff" stroke-linecap="round" stroke-width="2.4"/>
+  <circle cx="24" cy="24" r="3.2" fill="#fff"/>
+</svg>

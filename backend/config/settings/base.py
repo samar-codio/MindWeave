@@ -1,10 +1,15 @@
 import os
 from pathlib import Path
+from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parents[2]
+load_dotenv(BASE_DIR.parent / ".env", override=False)
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "local-development-only-change-me")
 DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() == "true"
 ALLOWED_HOSTS = [h for h in os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h]
+local_frontend_origins = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174"
+csrf_origins = os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", local_frontend_origins if DEBUG else "")
+CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in csrf_origins.split(",") if origin.strip()]
 
 INSTALLED_APPS = [
     "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes", "django.contrib.sessions",
@@ -39,4 +44,9 @@ STATIC_URL = "static/"
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 REST_FRAMEWORK = {"DEFAULT_AUTHENTICATION_CLASSES": ["rest_framework.authentication.SessionAuthentication"], "DEFAULT_PERMISSION_CLASSES": ["rest_framework.permissions.IsAuthenticated"]}
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "offline")
+LLM_MODEL = os.getenv("LLM_MODEL", "gemini-3.8-flash")
+GOOGLE_CLOUD_PROJECT = os.getenv("GOOGLE_CLOUD_PROJECT", "")
+GOOGLE_CLOUD_LOCATION = os.getenv("GOOGLE_CLOUD_LOCATION", "global")
+LLM_TIMEOUT_SECONDS = max(5, min(30, int(os.getenv("LLM_TIMEOUT_SECONDS", "15"))))
+LLM_DAILY_CALL_LIMIT = max(1, int(os.getenv("LLM_DAILY_CALL_LIMIT", "20")))
 

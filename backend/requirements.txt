@@ -4,4 +4,5 @@ django-cors-headers>=4,<5
 python-dotenv>=1,<2
 pydantic>=2,<3
 argon2-cffi>=23,<26
+google-genai==3.6.1
 

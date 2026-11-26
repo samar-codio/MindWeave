@@ -21,6 +21,7 @@ class User(AbstractBaseUser, PermissionsMixin):
 
 class MindProfile(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name="mind_profile")
+    reflection_answers = models.JSONField(default=dict, blank=True)
     social_energy = models.PositiveSmallIntegerField(default=50); info_style = models.PositiveSmallIntegerField(default=50)
     decision_style = models.PositiveSmallIntegerField(default=50); structure = models.PositiveSmallIntegerField(default=50)
     stress_sensitivity = models.PositiveSmallIntegerField(default=50); start_friction = models.PositiveSmallIntegerField(default=50)
@@ -57,7 +58,7 @@ class ScheduleBlock(models.Model):
 
 class PlanProposal(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="proposals"); kind = models.CharField(max_length=20)
-    summary = models.CharField(max_length=500); payload = models.JSONField(default=dict); preview = models.JSONField(default=dict)
+    summary = models.CharField(max_length=500); payload = models.JSONField(default=dict); preview = models.JSONField(default=dict); fingerprint = models.CharField(max_length=64, blank=True, default="")
     status = models.CharField(max_length=12, default="pending"); expires_at = models.DateTimeField(); created_at = models.DateTimeField(auto_now_add=True)
 
 class CheckIn(models.Model):
@@ -67,11 +68,35 @@ class CheckIn(models.Model):
     outcome = models.CharField(max_length=10, choices=OUTCOMES)
     blocker = models.CharField(max_length=30, blank=True)
     note = models.CharField(max_length=500, blank=True)
+    energy = models.PositiveSmallIntegerField(null=True, blank=True)
+    temporary_pattern = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
+
+class ProfileInsight(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="insights")
+    field = models.CharField(max_length=40)
+    old_value = models.CharField(max_length=40)
+    new_value = models.CharField(max_length=40)
+    rule_code = models.CharField(max_length=30)
+    reason = models.CharField(max_length=300)
+    evidence = models.JSONField(default=list)
+    created_at = models.DateTimeField(auto_now_add=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
+    class Meta:
+        ordering = ["-created_at"]
 
 class CoachMessage(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="coach_messages")
     role = models.CharField(max_length=10, choices=[("user", "user"), ("coach", "coach")])
     text = models.CharField(max_length=2000)
     created_at = models.DateTimeField(auto_now_add=True)
+
+class PlanMessage(models.Model):
+    goal = models.ForeignKey(Goal, on_delete=models.CASCADE, related_name="messages")
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="plan_messages")
+    role = models.CharField(max_length=10, choices=[("user", "user"), ("assistant", "assistant")])
+    text = models.CharField(max_length=3000)
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["created_at", "id"]
 
