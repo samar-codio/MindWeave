@@ -4,7 +4,7 @@
 
 Greenfield implementation started from `Fullplan.md`. Phase 0 foundations and an offline-first vertical slice are implemented in the `backend` and `frontend` directories. Do not assume AI credentials or PostgreSQL are available: local development defaults to SQLite and `LLM_PROVIDER=offline`.
 
-On this machine port 8000 is occupied by another Django process, so the local MindWeave backend should use port 8001. Vite proxies `/api` to 8001.
+On this machine ports 8000 and 8001 may be occupied by other Django processes, so the local MindWeave backend should use port 8007. Vite proxies `/api` to 8007.
 
 ## Run and verify
 

@@ -14,7 +14,7 @@ python manage.py seed_demo
 python manage.py runserver
 ```
 
-The API is available at `http://127.0.0.1:8001/api/v1/`. The default provider is deterministic offline mode; no AI key is required.
+The API is available at `http://127.0.0.1:8007/api/v1/`. The default provider is deterministic offline mode; no AI key is required.
 
 See [Fullplan.md](Fullplan.md) for the product and architecture specification. The active handoff is in [AGENT_HANDOFF.md](AGENT_HANDOFF.md).
 
