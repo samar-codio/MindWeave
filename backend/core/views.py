@@ -2,6 +2,7 @@ from datetime import timedelta
 from django.contrib.auth import login, logout, authenticate
 from django.db import transaction
 from django.utils import timezone
+from django.middleware.csrf import get_token
 from rest_framework import viewsets
 from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.permissions import AllowAny
@@ -13,6 +14,10 @@ from .serializers import RegisterSerializer, LoginSerializer, ProfileSerializer,
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def health(request): return Response({"status": "ok", "database": "ok"})
+
+@api_view(["GET"])
+@permission_classes([AllowAny])
+def csrf(request): return Response({"csrfToken": get_token(request)})
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
