@@ -101,6 +101,18 @@ def dashboard(request):
     return Response({"greeting": f"Good day, {request.user.first_name}.", "coach_line": "One small start is enough today.", "goals": GoalSerializer(goals, many=True).data, "today": BlockSerializer(blocks, many=True).data, "llm_mode": "offline"})
 
 @api_view(["POST"])
+def lens_compare(request):
+    goal = Goal.objects.get(pk=request.data.get("goal_id"), user=request.user)
+    tasks = list(goal.tasks.filter(status__in=["todo", "in_progress"]))
+    me = request.user.mind_profile
+    left = EngineProfile(me.focus_minutes, me.start_friction, me.structure, me.stress_sensitivity, me.chronotype, me.daily_focus_cap)
+    right = EngineProfile(60, 15, 85, 20, "lark", 240)
+    def preview(profile):
+        blocks, _ = schedule(now=timezone.now(), tasks=tasks, profile=profile, horizon_days=7)
+        return [{"start_at": b["start_at"].isoformat(), "end_at": b["end_at"].isoformat(), "task": b["task"].title, "technique": b["technique"]} for b in blocks]
+    return Response({"left": {"label": "You", "params": {"focus_minutes": left.focus_minutes, "technique": __import__("core.engine", fromlist=["technique"]).technique(left)[0], "chronotype": left.chronotype}, "blocks": preview(left)}, "right": {"label": "Hamza · demo mind", "params": {"focus_minutes": right.focus_minutes, "technique": __import__("core.engine", fromlist=["technique"]).technique(right)[0], "chronotype": right.chronotype}, "blocks": preview(right)}, "differences": [{"key": "focus_minutes", "left": left.focus_minutes, "right": right.focus_minutes}, {"key": "technique", "left": __import__("core.engine", fromlist=["technique"]).technique(left)[0], "right": "deep_block"}]})
+
+@api_view(["POST"])
 def check_in(request, pk):
     block = ScheduleBlock.objects.get(pk=pk, user=request.user)
     outcome = request.data.get("outcome")
