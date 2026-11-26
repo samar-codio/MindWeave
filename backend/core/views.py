@@ -47,6 +47,12 @@ def onboarding_complete(request):
     profile.completed_at = timezone.now(); profile.save()
     return Response(ProfileSerializer(profile).data)
 
+@api_view(["GET"])
+def account_export(request):
+    goals = Goal.objects.filter(user=request.user).prefetch_related("tasks")
+    blocks = ScheduleBlock.objects.filter(user=request.user).select_related("task")
+    return Response({"user": {"email": request.user.email, "first_name": request.user.first_name}, "profile": ProfileSerializer(request.user.mind_profile).data, "goals": GoalSerializer(goals, many=True).data, "blocks": BlockSerializer(blocks, many=True).data, "exported_at": timezone.now()})
+
 @api_view(["POST"])
 @permission_classes([AllowAny])
 def register(request):
