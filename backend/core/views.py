@@ -8,7 +8,7 @@ from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from .engine import EngineProfile, schedule
-from .models import User, MindProfile, Goal, Task, ScheduleBlock, PlanProposal, CheckIn
+from .models import User, MindProfile, Goal, Task, ScheduleBlock, PlanProposal, CheckIn, CoachMessage
 from .serializers import RegisterSerializer, LoginSerializer, ProfileSerializer, GoalSerializer, TaskSerializer, BlockSerializer, ProposalSerializer
 
 @api_view(["GET"])
@@ -84,6 +84,11 @@ def proposal_accept(request, pk):
         if proposal.kind == "goal_plan":
             goal = Goal.objects.get(pk=proposal.payload["goal_id"], user=request.user)
             for i, item in enumerate(proposal.payload["tasks"]): Task.objects.create(goal=goal, title=item["title"], est_minutes=item["est_minutes"], cognitive_load=item["cognitive_load"], priority=item["priority"], order=i)
+        elif proposal.kind == "reschedule":
+            old = ScheduleBlock.objects.get(pk=proposal.payload["block_id"], user=request.user)
+            old.status = "superseded"; old.save(update_fields=["status", "updated_at"])
+            task = Task.objects.get(pk=proposal.payload["task_id"], goal__user=request.user)
+            ScheduleBlock.objects.create(user=request.user, task=task, start_at=proposal.payload["start_at"], end_at=proposal.payload["end_at"], kind="opener", technique="microstart", reasons=[{"code": "MICRO_START", "text": "Starting is the hard part, so this opens with five easy minutes."}])
         else:
             for item in proposal.payload["blocks"]:
                 task = Task.objects.get(pk=item["task_id"], goal__user=request.user)
@@ -111,6 +116,25 @@ def lens_compare(request):
         blocks, _ = schedule(now=timezone.now(), tasks=tasks, profile=profile, horizon_days=7)
         return [{"start_at": b["start_at"].isoformat(), "end_at": b["end_at"].isoformat(), "task": b["task"].title, "technique": b["technique"]} for b in blocks]
     return Response({"left": {"label": "You", "params": {"focus_minutes": left.focus_minutes, "technique": __import__("core.engine", fromlist=["technique"]).technique(left)[0], "chronotype": left.chronotype}, "blocks": preview(left)}, "right": {"label": "Hamza · demo mind", "params": {"focus_minutes": right.focus_minutes, "technique": __import__("core.engine", fromlist=["technique"]).technique(right)[0], "chronotype": right.chronotype}, "blocks": preview(right)}, "differences": [{"key": "focus_minutes", "left": left.focus_minutes, "right": right.focus_minutes}, {"key": "technique", "left": __import__("core.engine", fromlist=["technique"]).technique(left)[0], "right": "deep_block"}]})
+
+@api_view(["GET", "POST"])
+def coach_messages(request):
+    if request.method == "GET":
+        messages = CoachMessage.objects.filter(user=request.user).order_by("created_at")[:30]
+        return Response({"messages": [{"role": m.role, "text": m.text, "created_at": m.created_at} for m in messages], "llm_mode": "offline"})
+    text = str(request.data.get("message", "")).strip()
+    if not text or len(text) > 2000: return Response({"error": {"code": "validation_error", "message": "Message must be between 1 and 2,000 characters."}}, status=400)
+    CoachMessage.objects.create(user=request.user, role="user", text=text)
+    lowered = text.lower(); blocker = "overwhelmed" if any(x in lowered for x in ["too big", "overwhelmed", "can't start", "couldn't start", "stuck"]) else "unclear" if "don't know" in lowered or "unclear" in lowered else None
+    style = request.user.mind_profile.coaching_style
+    reply = "Let’s make the next step smaller. One five-minute start is enough." if style == "gentle" else "The next step is smaller than the whole goal. Start with five minutes, then reassess." if style == "strict" else "That sounds like a start-friction problem, not a motivation failure. I can make the next block a five-minute opener."
+    proposal = None
+    if blocker:
+        block = ScheduleBlock.objects.filter(user=request.user, status="planned", start_at__gte=timezone.now()).order_by("start_at").first()
+        if block:
+            proposal = PlanProposal.objects.create(user=request.user, kind="reschedule", summary=f"Turn the next session into a five-minute opener for {block.task.title}", payload={"block_id": block.id, "start_at": block.start_at.isoformat(), "end_at": (block.start_at + timedelta(minutes=5)).isoformat(), "task_id": block.task_id}, preview={"changed": [block.id]}, expires_at=timezone.now()+timedelta(minutes=30))
+    coach = CoachMessage.objects.create(user=request.user, role="coach", text=reply)
+    return Response({"reply": {"id": coach.id, "text": reply}, "blocker": blocker, "proposal": ProposalSerializer(proposal).data if proposal else None, "run": {"provider": "offline", "status": "fallback", "steps": [{"tool": "get_profile", "summary": "Read your planning style"}, {"tool": "get_schedule", "summary": "Read the next scheduled block"}, {"tool": "propose_microstart", "summary": "Prepare a reversible five-minute opener"}]}})
 
 @api_view(["POST"])
 def check_in(request, pk):

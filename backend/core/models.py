@@ -69,3 +69,9 @@ class CheckIn(models.Model):
     note = models.CharField(max_length=500, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
+class CoachMessage(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="coach_messages")
+    role = models.CharField(max_length=10, choices=[("user", "user"), ("coach", "coach")])
+    text = models.CharField(max_length=2000)
+    created_at = models.DateTimeField(auto_now_add=True)
+
