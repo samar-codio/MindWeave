@@ -60,3 +60,12 @@ class PlanProposal(models.Model):
     summary = models.CharField(max_length=500); payload = models.JSONField(default=dict); preview = models.JSONField(default=dict)
     status = models.CharField(max_length=12, default="pending"); expires_at = models.DateTimeField(); created_at = models.DateTimeField(auto_now_add=True)
 
+class CheckIn(models.Model):
+    OUTCOMES = [("done", "done"), ("partial", "partial"), ("skipped", "skipped")]
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="checkins")
+    block = models.OneToOneField(ScheduleBlock, on_delete=models.CASCADE, related_name="checkin")
+    outcome = models.CharField(max_length=10, choices=OUTCOMES)
+    blocker = models.CharField(max_length=30, blank=True)
+    note = models.CharField(max_length=500, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+

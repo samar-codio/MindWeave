@@ -8,7 +8,7 @@ from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from .engine import EngineProfile, schedule
-from .models import User, MindProfile, Goal, Task, ScheduleBlock, PlanProposal
+from .models import User, MindProfile, Goal, Task, ScheduleBlock, PlanProposal, CheckIn
 from .serializers import RegisterSerializer, LoginSerializer, ProfileSerializer, GoalSerializer, TaskSerializer, BlockSerializer, ProposalSerializer
 
 @api_view(["GET"])
@@ -99,4 +99,17 @@ def proposal_reject(request, pk):
 def dashboard(request):
     goals = Goal.objects.filter(user=request.user, status="active"); blocks = ScheduleBlock.objects.filter(user=request.user, start_at__date=timezone.localdate()).select_related("task", "task__goal")
     return Response({"greeting": f"Good day, {request.user.first_name}.", "coach_line": "One small start is enough today.", "goals": GoalSerializer(goals, many=True).data, "today": BlockSerializer(blocks, many=True).data, "llm_mode": "offline"})
+
+@api_view(["POST"])
+def check_in(request, pk):
+    block = ScheduleBlock.objects.get(pk=pk, user=request.user)
+    outcome = request.data.get("outcome")
+    if outcome not in {"done", "partial", "skipped"}: return Response({"error": {"code": "validation_error", "message": "Outcome must be done, partial or skipped."}}, status=400)
+    CheckIn.objects.update_or_create(block=block, defaults={"user": request.user, "outcome": outcome, "blocker": request.data.get("blocker", ""), "note": request.data.get("note", "")})
+    block.status = "done" if outcome == "done" else "partial" if outcome == "partial" else "missed"; block.save(update_fields=["status", "updated_at"])
+    recent = list(CheckIn.objects.filter(user=request.user).order_by("-created_at")[:3]); learned = None
+    if len(recent) == 3 and all(item.outcome != "done" for item in recent):
+        profile_obj = request.user.mind_profile; old = profile_obj.focus_minutes; profile_obj.focus_minutes = max(15, old - 10); profile_obj.save(update_fields=["focus_minutes"])
+        learned = f"I noticed shorter sessions may fit better right now, so I adjusted your focus rhythm from {old} to {profile_obj.focus_minutes} minutes."
+    return Response({"block": BlockSerializer(block).data, "learned": learned})
 
