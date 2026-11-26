@@ -67,3 +67,32 @@ def generate_json(*, system: str, prompt: str, schema: dict, max_output_tokens: 
         # Provider SDK exceptions may carry request/prompt details. Do not echo
         # them to the user or logs; callers keep the existing offline behavior.
         raise VertexUnavailable("Vertex AI request failed or returned invalid JSON.") from exc
+
+
+def generate_audio_json(*, prompt: str, audio: bytes, mime_type: str, schema: dict, max_output_tokens: int = 500):
+    """Run bounded audio plus text input through the configured Vertex Gemini model."""
+    if active_provider() != "vertex":
+        raise VertexUnavailable("Vertex AI is not configured.")
+    day_key = f"mindweave:vertex-calls:{timezone.localdate().isoformat()}"
+    try:
+        cache.add(day_key, 0, timeout=60 * 60 * 26)
+        calls = cache.incr(day_key)
+    except (ValueError, NotImplementedError):
+        calls = settings.LLM_DAILY_CALL_LIMIT + 1
+    if calls > settings.LLM_DAILY_CALL_LIMIT:
+        raise VertexUnavailable("Daily Vertex AI call limit reached.")
+    try:
+        from google import genai
+        from google.genai import types
+        client = genai.Client(vertexai=True, project=settings.GOOGLE_CLOUD_PROJECT, location=settings.GOOGLE_CLOUD_LOCATION, http_options=types.HttpOptions(timeout=settings.LLM_TIMEOUT_SECONDS * 1000, api_version="v1"))
+        response = client.models.generate_content(
+            model=settings.LLM_MODEL,
+            contents=[prompt[:5000], types.Part.from_bytes(data=audio, mime_type=mime_type)],
+            config=types.GenerateContentConfig(response_mime_type="application/json", response_json_schema=schema, max_output_tokens=max(64, min(1000, max_output_tokens)), thinking_config=types.ThinkingConfig(thinking_level="LOW")),
+        )
+        parsed = json.loads(response.text or "")
+        if not isinstance(parsed, dict):
+            raise ValueError("Expected a JSON object.")
+        return parsed
+    except Exception as exc:
+        raise VertexUnavailable("Vertex AI audio request failed or returned invalid JSON.") from exc

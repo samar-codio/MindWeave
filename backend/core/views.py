@@ -2,6 +2,8 @@ from datetime import timedelta
 from decimal import Decimal
 import hashlib
 import json
+import base64
+import binascii
 from django.contrib.auth import login, logout, authenticate
 from django.db import transaction
 from django.utils import timezone
@@ -11,7 +13,7 @@ from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from .engine import EngineProfile, schedule
-from .ai_provider import active_provider, generate_json, VertexUnavailable
+from .ai_provider import active_provider, generate_json, generate_audio_json, VertexUnavailable
 from .models import User, MindProfile, Goal, Task, ScheduleBlock, PlanProposal, CheckIn, CoachMessage, ProfileInsight, PlanMessage
 from .serializers import RegisterSerializer, LoginSerializer, ProfileSerializer, GoalSerializer, TaskSerializer, BlockSerializer, ProposalSerializer
 
@@ -164,6 +166,16 @@ def proposal_state_fingerprint(user, kind, payload):
         state["block"] = None if not block else [block.pk, block.status, block.start_at.isoformat(), block.end_at.isoformat(), block.updated_at.isoformat()]
         task = Task.objects.filter(pk=payload.get("task_id"), goal__user=user).first()
         state["task"] = None if not task else [str(task.pk), task.status, task.updated_at.isoformat()]
+    elif kind == "plan_edit":
+        goal = Goal.objects.filter(pk=payload.get("goal_id"), user=user).first()
+        state["goal"] = None if not goal else str(goal.pk)
+        action = payload.get("action", {})
+        if action.get("type") == "update_task":
+            task = Task.objects.filter(pk=action.get("task_id"), goal=goal).first() if goal else None
+            state["task"] = None if not task else [str(task.pk), task.updated_at.isoformat(), task.status]
+        elif action.get("type") == "move_block":
+            block = ScheduleBlock.objects.filter(pk=action.get("block_id"), user=user, task__goal=goal).first() if goal else None
+            state["block"] = None if not block else [str(block.pk), block.status, block.start_at.isoformat(), block.end_at.isoformat(), block.updated_at.isoformat()]
     encoded = json.dumps(state, sort_keys=True, default=str, separators=(",", ":")).encode()
     return hashlib.sha256(encoded).hexdigest()
 
@@ -216,7 +228,8 @@ class GoalViewSet(viewsets.ModelViewSet):
         goal = self.get_object()
         if request.method == "GET":
             messages = goal.messages.filter(user=request.user).order_by("created_at", "id")[-60:]
-            return Response({"messages": [{"role": m.role, "text": m.text, "created_at": m.created_at} for m in messages]})
+            pending = PlanProposal.objects.filter(user=request.user, kind="plan_edit", status="pending", payload__goal_id=str(goal.id), expires_at__gt=timezone.now()).order_by("-created_at").first()
+            return Response({"messages": [{"role": m.role, "text": m.text, "created_at": m.created_at} for m in messages], "proposal": ProposalSerializer(pending).data if pending else None})
         text = str(request.data.get("message", "")).strip()
         if not text or len(text) > 2000:
             return Response({"error": {"code": "validation_error", "message": "Message must be between 1 and 2,000 characters."}}, status=400)
@@ -231,7 +244,7 @@ class GoalViewSet(viewsets.ModelViewSet):
         mode = "offline"
         try:
             generated = generate_json(
-                system="You are MindWeave's plan-specific agent. Answer questions about this goal and its schedule with concrete, profile-aware advice. Return an action only when the user's latest message clearly asks you to make a specific change. Never change another goal, invent task/session IDs, delete data, or claim a change happened. Supported actions: none; update_task with a task_id and optional title/notes/est_minutes; move_block with a block_id and ISO-8601 start_at/end_at. Do not use actions for advice/questions or ambiguous requests. Changes requested explicitly are applied automatically after server validation. Reply naturally and state what you changed, including tradeoffs or limitations.",
+                system="You are MindWeave's plan-specific agent. Answer questions about this goal and its schedule with concrete, profile-aware advice. Return an action only when the user's latest message clearly asks for a specific change. Never change another goal, invent task/session IDs, delete data, or claim a change already happened. Supported actions: none; update_task with task_id and optional title/notes/est_minutes; move_block with block_id and ISO-8601 start_at/end_at. Do not use actions for advice/questions or ambiguous requests. Requested actions are presented as a proposal; the user must approve it before anything changes. Reply naturally, explain why the change may fit this user, and mention tradeoffs or limitations.",
                 prompt=f"Mind profile (self-reports): {json.dumps(mind, ensure_ascii=False)[:3500]}\nCurrent plan: {json.dumps(snapshot, ensure_ascii=False)[:5000]}\nRecent plan conversation: {json.dumps(history, ensure_ascii=False)[:3500]}\nNewest message: {text}",
                 schema={"type":"object","properties":{"reply":{"type":"string"},"action":{"type":"object","properties":{"type":{"type":"string","enum":["none","update_task","move_block"]},"task_id":{"type":"string"},"block_id":{"type":"string"},"title":{"type":"string"},"notes":{"type":"string"},"est_minutes":{"type":"integer"},"start_at":{"type":"string"},"end_at":{"type":"string"}},"required":["type"],"additionalProperties":False}},"required":["reply","action"],"additionalProperties":False}, max_output_tokens=500)
             candidate = generated.get("reply")
@@ -243,10 +256,11 @@ class GoalViewSet(viewsets.ModelViewSet):
                 requested = set(intent) & {"title", "notes", "est_minutes"}
                 valid = task and requested and all((key == "title" and isinstance(intent[key], str) and bool(intent[key].strip())) or (key == "notes" and isinstance(intent[key], str)) or (key == "est_minutes" and type(intent[key]) is int and 5 <= intent[key] <= 180) for key in requested)
                 if valid:
-                    if "title" in requested: task.title = intent["title"].strip()[:160]
-                    if "notes" in requested: task.notes = intent["notes"][:1000]
-                    if "est_minutes" in requested: task.est_minutes = intent["est_minutes"]
-                    task.save(); action_result = {"type": "task_updated", "task_id": str(task.id)}
+                    sanitized = {"type": "update_task", "task_id": str(task.id)}
+                    if "title" in requested: sanitized["title"] = intent["title"].strip()[:160]
+                    if "notes" in requested: sanitized["notes"] = intent["notes"][:1000]
+                    if "est_minutes" in requested: sanitized["est_minutes"] = intent["est_minutes"]
+                    action_result = sanitized
                 else: reply = "I couldn't apply that edit safely. Please identify a step and specify its title, details, or a duration between 5 and 180 minutes."
             elif kind == "move_block":
                 from django.utils.dateparse import parse_datetime
@@ -256,21 +270,34 @@ class GoalViewSet(viewsets.ModelViewSet):
                 if block and start and end and timezone.is_aware(start) and timezone.is_aware(end) and end > start and end-start <= timedelta(hours=3):
                     collision = ScheduleBlock.objects.filter(user=request.user, status="planned", start_at__lt=end, end_at__gt=start).exclude(pk=block.pk).exists()
                     if not collision and start > timezone.now():
-                        block.start_at = start; block.end_at = end; block.source = "user"; block.save(update_fields=["start_at", "end_at", "source", "updated_at"])
-                        action_result = {"type": "session_moved", "block_id": str(block.id)}
+                        action_result = {"type": "move_block", "block_id": str(block.id), "start_at": start.isoformat(), "end_at": end.isoformat()}
                     else: reply = "I couldn't move that session because the time has passed or overlaps another planned session. Suggest a free future time and I'll try again."
                 else: reply = "I couldn't match that request to an unlocked session and a valid future time. Tell me which session and its new start time."
             mode = "vertex"
         except (VertexUnavailable, ValueError, TypeError):
             mode = "vertex-fallback" if active_provider() == "vertex" else "offline"
+        pending_proposal = None
         if action_result:
-            reply = reply[:2200]
+            target_task = next((t for t in tasks if str(t.id) == action_result.get("task_id")), None)
+            target_block = next((b for b in blocks if str(b.id) == action_result.get("block_id")), None)
+            if action_result["type"] == "update_task":
+                changes = []
+                if "title" in action_result: changes.append("rename it to “" + action_result["title"] + "”")
+                if "notes" in action_result: changes.append("update its details")
+                if "est_minutes" in action_result: changes.append("set it to " + str(action_result["est_minutes"]) + " minutes")
+                summary = "For “" + target_task.title + "”, " + " and ".join(changes)
+            else:
+                new_start = parse_datetime(action_result["start_at"])
+                summary = "Move “" + target_block.task.title + "” to " + timezone.localtime(new_start).strftime("%a, %b %d at %I:%M %p")
+            pending_proposal = create_proposal(request.user, kind="plan_edit", summary=summary, payload={"goal_id": str(goal.id), "action": action_result}, preview={"action": action_result}, expires_at=timezone.now()+timedelta(minutes=30))
+            action_result = ProposalSerializer(pending_proposal).data
+            reply = reply[:2200] + " Review the proposed change below; nothing changes until you approve it."
         PlanMessage.objects.create(goal=goal, user=request.user, role="assistant", text=reply)
         return Response({"reply": reply, "action": action_result, "llm_mode": mode})
     @action(detail=True, methods=["post"])
     def draft_plan(self, request, pk=None):
         goal = self.get_object(); profile = request.user.mind_profile
-        details = str(request.data.get("details", goal.why)).strip()[:500]
+        details = str(request.data.get("details", goal.why)).strip()[:3000]
         mind, personalization = mind_context(request.user)
         titles = [f"Write down what finished means for {goal.title}", f"Complete one small first action for {goal.title}", f"Build the next concrete part of {goal.title}", f"Check the result and name the next step for {goal.title}"]
         estimate = min(profile.focus_minutes, profile.max_task_minutes)
@@ -332,10 +359,81 @@ def propose_schedule(request):
     p = request.user.mind_profile; goals = Goal.objects.filter(user=request.user, status="active")
     if request.data.get("goal_id"): goals = goals.filter(id=request.data["goal_id"])
     ep = EngineProfile(p.focus_minutes, p.start_friction, p.structure, p.stress_sensitivity, p.chronotype, p.daily_focus_cap, float(p.buffer_bonus))
-    blocks, unplaced = schedule(now=timezone.now(), tasks=list(Task.objects.filter(goal__in=goals, status__in=["todo", "in_progress"])), profile=ep)
-    payload = {"goal_id": str(request.data.get("goal_id")) if request.data.get("goal_id") else None, "blocks": [{"task_id": str(x["task"].id), "start_at": x["start_at"].isoformat(), "end_at": x["end_at"].isoformat(), "technique": x["technique"], "reasons": x["reasons"]} for x in blocks], "unplaced": [{"task_id": str(x["task"].id), "minutes": x["minutes"], "reason": x["reason"]} for x in unplaced]}
+    tasks = list(Task.objects.filter(goal__in=goals, status__in=["todo", "in_progress"]))
+    blocks, unplaced = schedule(now=timezone.now(), tasks=tasks, profile=ep)
+    proposed_blocks = [{"task_id": str(x["task"].id), "start_at": x["start_at"].isoformat(), "end_at": x["end_at"].isoformat(), "technique": x["technique"], "reasons": x["reasons"]} for x in blocks]
+    details = str(request.data.get("details", "")).strip()[:1000]
+    provider = "offline"
+    if details and proposed_blocks:
+        try:
+            generated = generate_json(
+                system="Adjust only the proposed session times to honor the user's schedule instruction. Do not add, remove, or split sessions. Keep every task_id and exact session duration unchanged. Return valid future ISO-8601 timestamps with timezone offsets, all within seven days. Never overlap sessions.",
+                prompt=f"Current proposed sessions: {json.dumps(proposed_blocks)}\nUser timezone: {p.timezone}\nUser's requested schedule change: {details}\nCurrent time: {timezone.now().isoformat()}",
+                schema={"type":"object","properties":{"blocks":{"type":"array","minItems":len(proposed_blocks),"maxItems":len(proposed_blocks),"items":{"type":"object","properties":{"task_id":{"type":"string"},"start_at":{"type":"string"},"end_at":{"type":"string"}},"required":["task_id","start_at","end_at"],"additionalProperties":False}}},"required":["blocks"],"additionalProperties":False},
+                max_output_tokens=min(900, 180 + 90 * len(proposed_blocks)),
+            )
+            candidate = generated.get("blocks")
+            from django.utils.dateparse import parse_datetime
+            expected = sorted((item["task_id"], (parse_datetime(item["end_at"])-parse_datetime(item["start_at"])).total_seconds()) for item in proposed_blocks)
+            now = timezone.now(); limit = now + timedelta(days=7)
+            normalized = []
+            for item in candidate:
+                start, end = parse_datetime(item["start_at"]), parse_datetime(item["end_at"])
+                if not start or not end or not timezone.is_aware(start) or not timezone.is_aware(end) or start <= now or end <= start or end > limit:
+                    raise ValueError("Invalid schedule time.")
+                original = next((slot for slot in proposed_blocks if slot["task_id"] == item["task_id"] and (parse_datetime(slot["end_at"])-parse_datetime(slot["start_at"])).total_seconds() == (end-start).total_seconds()), None)
+                if not original: raise ValueError("A session duration or task changed.")
+                normalized.append({**original, "start_at": start.isoformat(), "end_at": end.isoformat()})
+            if sorted((slot["task_id"], (parse_datetime(slot["end_at"])-parse_datetime(slot["start_at"])).total_seconds()) for slot in normalized) != expected:
+                raise ValueError("The session set changed.")
+            ordered = sorted(normalized, key=lambda slot: slot["start_at"])
+            if any(parse_datetime(a["end_at"]) > parse_datetime(b["start_at"]) for a,b in zip(ordered, ordered[1:])):
+                raise ValueError("Sessions overlap.")
+            candidate_task_ids = [slot["task_id"] for slot in proposed_blocks]
+            for slot in normalized:
+                if ScheduleBlock.objects.filter(user=request.user, status="planned", start_at__lt=slot["end_at"], end_at__gt=slot["start_at"]).exclude(task_id__in=candidate_task_ids).exists():
+                    raise ValueError("A proposed time conflicts with another goal.")
+            proposed_blocks = normalized; provider = "vertex"
+        except VertexUnavailable:
+            return Response({"error":{"code":"schedule_ai_unavailable","message":"Google AI could not refine these times. The original schedule draft is still available."}}, status=503)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return Response({"error":{"code":"schedule_refinement_invalid","message":"Google AI couldn't produce a safe schedule for that instruction. Try a clearer time window."}}, status=422)
+    payload = {"goal_id": str(request.data.get("goal_id")) if request.data.get("goal_id") else None, "details": details, "blocks": proposed_blocks, "unplaced": [{"task_id": str(x["task"].id), "minutes": x["minutes"], "reason": x["reason"]} for x in unplaced]}
     proposal = create_proposal(request.user, kind="schedule", summary=f"Place {len(blocks)} sessions around your energy", payload=payload, preview={"added": payload["blocks"]}, expires_at=timezone.now()+timedelta(minutes=30))
-    return Response(ProposalSerializer(proposal).data, status=201)
+    result = ProposalSerializer(proposal).data; result["llm_mode"] = provider
+    return Response(result, status=201)
+
+
+@api_view(["POST"])
+def interpret_goal_voice(request):
+    encoded = request.data.get("audio")
+    mime_type = request.data.get("mime_type")
+    if not isinstance(encoded, str) or len(encoded) > 1_900_000:
+        return Response({"error": {"code": "invalid_audio", "message": "Recording is too large. Keep voice notes under 90 seconds and try again."}}, status=400)
+    if mime_type not in {"audio/webm", "audio/webm;codecs=opus", "audio/ogg", "audio/mp4", "audio/wav"}:
+        return Response({"error": {"code": "invalid_audio", "message": "This browser audio format is not supported."}}, status=400)
+    try:
+        audio = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return Response({"error": {"code": "invalid_audio", "message": "The recording could not be read. Please record it again."}}, status=400)
+    if not audio or len(audio) > 1_400_000:
+        return Response({"error": {"code": "invalid_audio", "message": "Recording is empty or too large. Keep voice notes under 90 seconds."}}, status=400)
+    try:
+        parsed = generate_audio_json(
+            prompt="Listen to the user's voice note. Identify the main goal and extract their complete situation, constraints, deadlines, available time, and any relevant context. Preserve the user's specifics; do not invent details. If the user speaks another language, understand it and return the goal title and details in English. Make the title a concise topic, and put the fuller first-person situation into details. Choose one category from educational, health, career, personal. Return JSON only.",
+            audio=audio,
+            mime_type=mime_type.split(";")[0],
+            schema={"type": "object", "properties": {"title": {"type": "string"}, "details": {"type": "string"}, "category": {"type": "string", "enum": ["educational", "health", "career", "personal"]}}, "required": ["title", "details", "category"], "additionalProperties": False},
+            max_output_tokens=650,
+        )
+        title = parsed.get("title"); details = parsed.get("details"); category = parsed.get("category")
+        if not isinstance(title, str) or not title.strip() or not isinstance(details, str) or category not in {"educational", "health", "career", "personal"}:
+            raise ValueError("Invalid goal interpretation.")
+        return Response({"title": title.strip()[:120], "details": details.strip()[:3000], "category": category, "provider": "vertex"})
+    except VertexUnavailable:
+        return Response({"error": {"code": "voice_ai_unavailable", "message": "Google voice understanding is unavailable right now. Check the Vertex AI setup, then try again or type your goal."}}, status=503)
+    except (TypeError, ValueError):
+        return Response({"error": {"code": "voice_not_understood", "message": "I couldn't confidently identify your goal. Try speaking a little slower, or type it instead."}}, status=422)
 
 @api_view(["POST"])
 def proposal_accept(request, pk):
@@ -358,6 +456,25 @@ def proposal_accept(request, pk):
             task = Task.objects.get(pk=proposal.payload["task_id"], goal__user=request.user)
             moved = proposal.payload.get("mode") == "move_tired_day"
             ScheduleBlock.objects.create(user=request.user, task=task, start_at=proposal.payload["start_at"], end_at=proposal.payload["end_at"], kind=old.kind if moved else "opener", technique=old.technique if moved else "microstart", reasons=[{"code": "LOW_ENERGY_MOVE" if moved else "MICRO_START", "text": "You reported low energy, so this session moves to a gentler day." if moved else "A concrete five-minute opener makes the next action easier to begin."}])
+        elif proposal.kind == "plan_edit":
+            goal = Goal.objects.get(pk=proposal.payload["goal_id"], user=request.user)
+            action = proposal.payload["action"]
+            if action.get("type") == "update_task":
+                task = Task.objects.get(pk=action["task_id"], goal=goal)
+                for field in ("title", "notes", "est_minutes"):
+                    if field in action: setattr(task, field, action[field])
+                task.save()
+            elif action.get("type") == "move_block":
+                block = ScheduleBlock.objects.get(pk=action["block_id"], user=request.user, task__goal=goal, locked=False, status="planned")
+                from django.utils.dateparse import parse_datetime
+                start, end = parse_datetime(action["start_at"]), parse_datetime(action["end_at"])
+                if not start or not end or not timezone.is_aware(start) or not timezone.is_aware(end) or end <= start or end-start > timedelta(hours=3) or start <= timezone.now():
+                    return Response({"error": {"code": "invalid_edit", "message": "That session time is no longer valid. Please request another time."}}, status=400)
+                overlap = ScheduleBlock.objects.select_for_update().filter(user=request.user, status="planned", start_at__lt=end, end_at__gt=start).exclude(pk=block.pk).exists()
+                if overlap:
+                    return Response({"error": {"code": "time_conflict", "message": "Another session now overlaps that time. Please suggest a different slot."}}, status=409)
+                block.start_at = start; block.end_at = end; block.source = "user"
+                block.save(update_fields=["start_at", "end_at", "source", "updated_at"])
         else:
             for item in proposal.payload["blocks"]:
                 if ScheduleBlock.objects.filter(user=request.user, task_id=item["task_id"], status="planned", start_at=item["start_at"], end_at=item["end_at"]).exists():

@@ -36,7 +36,7 @@ class MindProfile(models.Model):
 class Goal(models.Model):
     COLORS = [(x, x) for x in ["marigold", "teal", "coral", "plum", "sky", "moss"]]
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="goals"); title = models.CharField(max_length=120)
-    why = models.CharField(max_length=500, blank=True); category = models.CharField(max_length=20, default="personal")
+    why = models.CharField(max_length=3000, blank=True); category = models.CharField(max_length=20, default="personal")
     horizon = models.CharField(max_length=10, default="month"); target_date = models.DateField(null=True, blank=True)
     color = models.CharField(max_length=20, choices=COLORS, default="teal"); priority = models.PositiveSmallIntegerField(default=2)
     status = models.CharField(max_length=12, default="active"); created_at = models.DateTimeField(auto_now_add=True); updated_at = models.DateTimeField(auto_now=True)
