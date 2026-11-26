@@ -26,10 +26,10 @@ TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates", "DIR
 WSGI_APPLICATION = "config.wsgi.application"
 
 database_url = os.getenv("DATABASE_URL", "sqlite:///mindweave.sqlite3")
-if database_url.startswith("postgres"):
+if database_url.startswith("postgres") or os.getenv("DB_NAME"):
     from urllib.parse import urlparse
-    parsed = urlparse(database_url)
-    DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": parsed.path.lstrip("/"), "USER": parsed.username, "PASSWORD": parsed.password, "HOST": parsed.hostname, "PORT": parsed.port or 5432}}
+    parsed = urlparse(database_url) if database_url.startswith("postgres") else None
+    DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": os.getenv("DB_NAME", parsed.path.lstrip("/") if parsed else ""), "USER": os.getenv("DB_USER", parsed.username if parsed else ""), "PASSWORD": os.getenv("DB_PASSWORD", parsed.password if parsed else ""), "HOST": os.getenv("DB_HOST", (parsed.hostname or "") if parsed else ""), "PORT": os.getenv("DB_PORT", (parsed.port or 5432) if parsed else 5432)}}
 else:
     DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / "mindweave.sqlite3"}}
 

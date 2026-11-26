@@ -21,4 +21,8 @@ frontend/dist/
 .DS_Store
 .vscode/
 .idea/
+.firebase/
+firebase-debug.log
+/Fullplan.md
+/AGENT_HANDOFF.md
 

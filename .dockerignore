@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+!.env.example
+**/.venv
+**/node_modules
+**/dist
+**/staticfiles
+**/*.sqlite3
+**/__pycache__
+**/*.pyc
+AGENT_HANDOFF.md
+Fullplan.md

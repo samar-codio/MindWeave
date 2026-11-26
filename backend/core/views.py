@@ -14,7 +14,7 @@ from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from .engine import EngineProfile, schedule
 from .ai_provider import active_provider, generate_json, generate_audio_json, VertexUnavailable
-from .models import User, MindProfile, Goal, Task, ScheduleBlock, PlanProposal, CheckIn, CoachMessage, ProfileInsight, PlanMessage
+from .models import User, MindProfile, Goal, Task, ScheduleBlock, PlanProposal, CheckIn, CoachMessage, ProfileInsight, PlanMessage, Feedback
 from .serializers import RegisterSerializer, LoginSerializer, ProfileSerializer, GoalSerializer, TaskSerializer, BlockSerializer, ProposalSerializer
 
 def mind_context(user):
@@ -30,6 +30,7 @@ def mind_context(user):
     scenarios = answers.get("additional_scenarios", {})
     adaptations = list(ProfileInsight.objects.filter(user=user, undone_at__isnull=True).order_by("-created_at")[:5])
     checkins = list(CheckIn.objects.filter(user=user, temporary_pattern=False).order_by("-created_at")[:8])
+    active_goals = list(user.goals.filter(status="active").prefetch_related("tasks").order_by("created_at")[:5])
     context = {
         "planning_preferences": {
             "focus_minutes": profile.focus_minutes,
@@ -48,6 +49,7 @@ def mind_context(user):
         "additional_scenarios": scenarios,
         "recent_checkins": [{"outcome": item.outcome, "blocker": item.blocker, "energy": item.energy} for item in checkins],
         "learned_adaptations": [{"setting": item.field, "reason": item.reason, "evidence_count": len(item.evidence)} for item in adaptations],
+        "active_goals_and_tasks": [{"goal": goal.title, "why": goal.why[:1000], "tasks": [{"title": task.title, "details": task.notes[:500], "focus_minutes": task.est_minutes, "collaborative": task.is_social, "status": task.status} for task in goal.tasks.all()[:8]]} for goal in active_goals],
     }
     summary = f"{profile.focus_minutes}-minute focus rhythm · {profile.chronotype} focus window · structure {profile.structure}/100 · starting friction {profile.start_friction}/100 · {profile.coaching_style} coaching · {len(scenarios.get('answers', {})) if isinstance(scenarios, dict) else 0} extra scenarios answered · {len(adaptations)} learned adjustments"
     return context, summary
@@ -59,6 +61,16 @@ def health(request): return Response({"status": "ok", "database": "ok"})
 @api_view(["GET"])
 @permission_classes([AllowAny])
 def csrf(request): return Response({"csrfToken": get_token(request)})
+
+@api_view(["POST"])
+def submit_feedback(request):
+    category = str(request.data.get("category", "experience"))
+    message = str(request.data.get("message", "")).strip()
+    valid_categories = {key for key, _ in Feedback.CATEGORIES}
+    if category not in valid_categories or not message or len(message) > 3000:
+        return Response({"error": {"code": "validation_error", "message": "Choose a feedback type and enter up to 3,000 characters."}}, status=400)
+    feedback = Feedback.objects.create(user=request.user, category=category, message=message)
+    return Response({"id": feedback.pk, "message": "Thanks — your feedback was sent."}, status=201)
 
 QUESTIONS = [
     {"id":"energy","group":"Energy","text":"When does your mind usually feel clearest?","options":[{"label":"Early morning","value":"lark"},{"label":"Late morning or afternoon","value":"middle"},{"label":"Evening or night","value":"owl"}]},
@@ -227,7 +239,8 @@ class GoalViewSet(viewsets.ModelViewSet):
     def assistant(self, request, pk=None):
         goal = self.get_object()
         if request.method == "GET":
-            messages = goal.messages.filter(user=request.user).order_by("created_at", "id")[-60:]
+            messages = list(goal.messages.filter(user=request.user).order_by("-created_at", "-id")[:60])
+            messages.reverse()
             pending = PlanProposal.objects.filter(user=request.user, kind="plan_edit", status="pending", payload__goal_id=str(goal.id), expires_at__gt=timezone.now()).order_by("-created_at").first()
             return Response({"messages": [{"role": m.role, "text": m.text, "created_at": m.created_at} for m in messages], "proposal": ProposalSerializer(pending).data if pending else None})
         text = str(request.data.get("message", "")).strip()
@@ -319,8 +332,10 @@ class GoalViewSet(viewsets.ModelViewSet):
                 minutes = item.get("est_minutes") if isinstance(item, dict) else None
                 load = item.get("cognitive_load") if isinstance(item, dict) else None
                 fit_reason = item.get("fit_reason") if isinstance(item, dict) else None
-                if not isinstance(title, str) or not title.strip() or type(minutes) is not int or type(load) is not int or not isinstance(fit_reason, str):
+                if not isinstance(title, str) or not title.strip() or type(minutes) is not int or type(load) is not int:
                     raise ValueError("Task fields are invalid.")
+                if not isinstance(fit_reason, str) or not fit_reason.strip():
+                    fit_reason = f"Sized to your {profile.focus_minutes}-minute focus rhythm and {profile.max_task_minutes}-minute task limit."
                 cleaned.append({"title": title.strip()[:160], "est_minutes": max(5, min(profile.max_task_minutes, minutes)), "cognitive_load": max(1, min(3, load)), "priority": 2, "fit_reason": fit_reason.strip()[:220]})
             tasks = cleaned
             provider = "vertex"
@@ -503,7 +518,7 @@ def lens_compare(request):
     def preview(profile):
         blocks, _ = schedule(now=timezone.now(), tasks=tasks, profile=profile, horizon_days=7)
         return [{"start_at": b["start_at"].isoformat(), "end_at": b["end_at"].isoformat(), "task": b["task"].title, "technique": b["technique"]} for b in blocks]
-    return Response({"left": {"label": "You", "params": {"focus_minutes": left.focus_minutes, "technique": __import__("core.engine", fromlist=["technique"]).technique(left)[0], "chronotype": left.chronotype}, "blocks": preview(left)}, "right": {"label": "Hamza · demo mind", "params": {"focus_minutes": right.focus_minutes, "technique": __import__("core.engine", fromlist=["technique"]).technique(right)[0], "chronotype": right.chronotype}, "blocks": preview(right)}, "differences": [{"key": "focus_minutes", "left": left.focus_minutes, "right": right.focus_minutes}, {"key": "technique", "left": __import__("core.engine", fromlist=["technique"]).technique(left)[0], "right": "deep_block"}]})
+    return Response({"left": {"label": "You", "params": {"focus_minutes": left.focus_minutes, "technique": __import__("core.engine", fromlist=["technique"]).technique(left)[0], "chronotype": left.chronotype}, "blocks": preview(left)}, "right": {"label": "Hassan · demo mind", "params": {"focus_minutes": right.focus_minutes, "technique": __import__("core.engine", fromlist=["technique"]).technique(right)[0], "chronotype": right.chronotype}, "blocks": preview(right)}, "differences": [{"key": "focus_minutes", "left": left.focus_minutes, "right": right.focus_minutes}, {"key": "technique", "left": __import__("core.engine", fromlist=["technique"]).technique(left)[0], "right": "deep_block"}]})
 
 @api_view(["GET", "POST"])
 def coach_messages(request):
@@ -521,7 +536,7 @@ def coach_messages(request):
     provider_used = "offline"; provider_attempted = active_provider()
     try:
         generated = generate_json(
-            system=f"You are MindWeave, a thoughtful general-purpose personal coach. This is an open conversation, not a task bot: respond to whatever life problem, decision, feeling, or question the person brings, whether or not it relates to a goal or schedule. Use the person's profile and conversation context to make advice concrete and noticeably tailored. Avoid canned reassurance and generic productivity slogans. Give one or two practical options, explain briefly why they may fit this person, and say when they may not fit. Do not diagnose, overstate certainty, or assume the person wants a task changed. Ask at most one useful follow-up if needed. Coaching tone preference: {style}. Return JSON with one natural reply string under 900 characters.",
+            system=f"You are MindWeave, a thoughtful general-purpose personal coach. This is an open conversation, not a task bot: respond to whatever life problem, decision, feeling, or question the person brings, whether or not it relates to a goal or schedule. Use the person's profile, active goal/task details, and conversation context to make advice concrete and noticeably tailored. Avoid canned reassurance and generic productivity slogans. Give one or two practical options, explain briefly why they may fit this person, and say when they may not fit. Do not diagnose, overstate certainty, or assume the person wants a task changed. Ask at most one useful follow-up if needed. Coaching tone preference: {style}. Return JSON with one natural reply string under 900 characters.",
             prompt=f"Relevant personal planning context (user-owned self-reports and learned patterns; use only what helps): {json.dumps(mind, ensure_ascii=False)[:5000]}\nRecent conversation: {json.dumps(history, ensure_ascii=False)[:5000]}\nRespond to the newest message with empathy and useful, tailored reasoning.",
             schema={"type":"object","properties":{"reply":{"type":"string"}},"required":["reply"],"additionalProperties":False},
             max_output_tokens=320,
@@ -534,7 +549,21 @@ def coach_messages(request):
         pass
     coach = CoachMessage.objects.create(user=request.user, role="coach", text=reply)
     response_mode = provider_used if provider_used == "vertex" else "vertex-fallback" if provider_attempted == "vertex" else "offline"
-    return Response({"reply": {"id": coach.id, "text": reply}, "llm_mode": response_mode, "run": {"provider": provider_used, "status": "ok" if provider_used == "vertex" else "fallback", "steps": [{"tool": "retrieve_personal_context", "summary": "Used relevant profile and learning signals"}, {"tool": "coach_in_open_conversation", "summary": "Prepared tailored guidance without changing the plan"}]}})
+    proposal = None
+    if any(word in text.lower() for word in ("tired", "low energy", "exhausted", "no energy")):
+        block = ScheduleBlock.objects.filter(user=request.user, status="planned", locked=False, start_at__gt=timezone.now()).select_related("task").order_by("start_at").first()
+        if block:
+            duration = block.end_at - block.start_at
+            local_start = timezone.localtime(block.start_at)
+            target = local_start + timedelta(days=1)
+            target_start = target.replace(hour=local_start.hour, minute=local_start.minute, second=0, microsecond=0)
+            target_end = target_start + duration
+            if not timezone.is_aware(target_start):
+                target_start = timezone.make_aware(target_start)
+                target_end = target_start + duration
+            if not ScheduleBlock.objects.filter(user=request.user, status="planned", start_at__lt=target_end, end_at__gt=target_start).exclude(pk=block.pk).exists():
+                proposal = create_proposal(request.user, kind="reschedule", summary=f"Move “{block.task.title}” to tomorrow at {timezone.localtime(target_start).strftime('%I:%M %p')}", payload={"block_id": block.pk, "task_id": block.task_id, "start_at": target_start.isoformat(), "end_at": target_end.isoformat(), "mode": "move_tired_day"}, preview={"move": {"block_id": block.pk, "start_at": target_start.isoformat(), "end_at": target_end.isoformat()}}, expires_at=timezone.now()+timedelta(minutes=30))
+    return Response({"reply": {"id": coach.id, "text": reply}, "llm_mode": response_mode, "blocker": "tired" if proposal else None, "proposal": ProposalSerializer(proposal).data if proposal else None, "run": {"provider": provider_used, "status": "ok" if provider_used == "vertex" else "fallback", "steps": [{"tool": "retrieve_personal_context", "summary": "Used relevant profile and learning signals"}, {"tool": "coach_in_open_conversation", "summary": "Prepared tailored guidance without changing the plan"}]}})
 
 @api_view(["POST"])
 def check_in(request, pk):

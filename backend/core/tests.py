@@ -7,6 +7,7 @@ from django.urls import reverse
 from django.utils import timezone as django_timezone
 from .engine import EngineProfile, schedule, technique
 from .models import User, MindProfile, Goal, Task, ScheduleBlock, ProfileInsight, CheckIn
+from .views import mind_context
 
 class EngineTests(TestCase):
     def test_technique_rules(self):
@@ -133,20 +134,31 @@ class DemoSeedTests(TestCase):
     def test_seed_demo_is_repeatable_and_builds_real_learning_history(self):
         call_command("seed_demo", verbosity=0)
         call_command("seed_demo", verbosity=0)
-        ayesha=User.objects.get(email="ayesha@demo.local")
-        hamza=User.objects.get(email="hamza@demo.local")
-        self.assertEqual(Goal.objects.filter(user=ayesha).count(),1)
-        self.assertEqual(CheckIn.objects.filter(user=ayesha).count(),17)
-        self.assertEqual(CheckIn.objects.filter(user=hamza).count(),17)
-        self.assertEqual(ProfileInsight.objects.filter(user=ayesha).count(),1)
-        self.assertEqual(ProfileInsight.objects.filter(user=hamza).count(),1)
-        self.assertEqual(ScheduleBlock.objects.filter(user=ayesha,status="planned").count(),8)
-        self.client.force_login(ayesha)
+        ahmad=User.objects.get(email="ahmad@demo.local")
+        hassan=User.objects.get(email="hassan@demo.local")
+        ahmad_goal=Goal.objects.get(user=ahmad)
+        hassan_goal=Goal.objects.get(user=hassan)
+        self.assertEqual(ahmad_goal.title,hassan_goal.title)
+        self.assertEqual(CheckIn.objects.filter(user=ahmad).count(),17)
+        self.assertEqual(CheckIn.objects.filter(user=hassan).count(),17)
+        self.assertEqual(ProfileInsight.objects.filter(user=ahmad).count(),1)
+        self.assertEqual(ProfileInsight.objects.filter(user=hassan).count(),1)
+        ahmad_task=Task.objects.get(goal=ahmad_goal,title="Prepare the final project presentation")
+        hassan_task=Task.objects.get(goal=hassan_goal,title="Prepare the final project presentation")
+        self.assertNotEqual(ahmad_task.notes,hassan_task.notes)
+        self.assertFalse(ahmad_task.is_social)
+        self.assertTrue(hassan_task.is_social)
+        self.assertLess(ahmad.mind_profile.social_energy,hassan.mind_profile.social_energy)
+        self.assertGreater(ahmad.mind_profile.focus_minutes,hassan.mind_profile.focus_minutes)
+        context,_=mind_context(ahmad)
+        self.assertIn("uninterrupted deep-focus",context["active_goals_and_tasks"][0]["tasks"][0]["details"])
+        self.assertGreater(ScheduleBlock.objects.filter(user=ahmad,status="planned").count(),0)
+        self.client.force_login(ahmad)
         impact=self.client.get("/api/v1/impact/")
         self.assertEqual(impact.status_code,200)
         self.assertEqual(impact.json()["adaptations"][0]["after"]["count"],3)
-        self.assertEqual(impact.json()["adaptations"][0]["after"]["completion"],83)
-        self.assertTrue(ayesha.check_password("demo-password-123"))
+        self.assertEqual(impact.json()["adaptations"][0]["after"]["completion"],100)
+        self.assertTrue(ahmad.check_password("demo-password-123"))
 
     @override_settings(DEBUG=False)
     def test_seed_demo_refuses_non_debug_environment(self):

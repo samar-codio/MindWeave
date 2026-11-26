@@ -100,3 +100,16 @@ class PlanMessage(models.Model):
     class Meta:
         ordering = ["created_at", "id"]
 
+class Feedback(models.Model):
+    CATEGORIES = [("idea", "Idea"), ("issue", "Something is broken"), ("experience", "My experience"), ("other", "Other")]
+    STATUS = [("new", "New"), ("reviewing", "Reviewing"), ("done", "Done")]
+    user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="feedback")
+    category = models.CharField(max_length=16, choices=CATEGORIES, default="experience")
+    message = models.TextField(max_length=3000)
+    status = models.CharField(max_length=12, choices=STATUS, default="new")
+    created_at = models.DateTimeField(auto_now_add=True)
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name_plural = "feedback"
+    def __str__(self): return f"{self.get_category_display()} · {self.user.email} · {self.created_at:%Y-%m-%d}"
+

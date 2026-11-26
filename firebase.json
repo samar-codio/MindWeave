@@ -1,0 +1,12 @@
+{
+  "hosting": {
+    "public": "frontend/dist",
+    "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "rewrites": [
+      { "source": "/api/**", "run": { "serviceId": "mindweave-api", "region": "asia-south1" } },
+      { "source": "/admin/**", "run": { "serviceId": "mindweave-api", "region": "asia-south1" } },
+      { "source": "/static/**", "run": { "serviceId": "mindweave-api", "region": "asia-south1" } },
+      { "source": "**", "destination": "/index.html" }
+    ]
+  }
+}
