@@ -41,6 +41,24 @@ class ApiTests(TestCase):
         self.assertEqual(login.status_code,200)
         self.assertTrue(login.json()["onboarding_complete"])
 
+    def test_login_bearer_token_authenticates_without_session_cookie(self):
+        user = User.objects.create_user("bearer@example.com", "long-password")
+        MindProfile.objects.create(user=user)
+        response = self.client.post(
+            "/api/v1/auth/login/",
+            {"email": "bearer@example.com", "password": "long-password"},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 200)
+        bearer = response.json().get("bearer_token")
+        self.assertTrue(bearer)
+        self.client.logout()
+        profile = self.client.get(
+            "/api/v1/profile/", HTTP_AUTHORIZATION=f"Bearer {bearer}"
+        )
+        self.assertEqual(profile.status_code, 200, profile.content)
+        self.assertEqual(profile.json()["focus_minutes"], user.mind_profile.focus_minutes)
+
     def test_incomplete_reflection_has_actionable_validation_error(self):
         self.client.post("/api/v1/auth/register/", {"email":"incomplete@example.com","first_name":"New User","password":"long-password"}, content_type="application/json")
         response=self.client.post("/api/v1/onboarding/complete/", {"answers":{}}, content_type="application/json")
@@ -197,6 +215,15 @@ class VertexIntegrationTests(TestCase):
         self.assertIn("tomorrow",response.json()["proposal"]["summary"])
         self.assertIn("I am tired today",generate.call_args.kwargs["prompt"])
         self.assertNotIn(self.user.email,str(generate.call_args))
+
+    @override_settings(LLM_PROVIDER="vertex",GOOGLE_CLOUD_PROJECT="mindweave-test")
+    @patch("core.views.generate_json")
+    def test_vertex_coach_keeps_long_valid_answer_and_bounds_it(self,generate):
+        generate.return_value={"reply":"A useful tailored answer. " * 60}
+        response=self.client.post("/api/v1/coach/messages/",{"message":"Help me plan"},content_type="application/json")
+        self.assertEqual(response.status_code,200,response.content)
+        self.assertEqual(response.json()["llm_mode"],"vertex")
+        self.assertEqual(len(response.json()["reply"]["text"]),900)
 
     @override_settings(LLM_PROVIDER="vertex",GOOGLE_CLOUD_PROJECT="mindweave-test")
     @patch("core.views.generate_json",side_effect=__import__("core.ai_provider",fromlist=["VertexUnavailable"]).VertexUnavailable())

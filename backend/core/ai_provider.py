@@ -1,10 +1,13 @@
 """Bounded Google Vertex AI adapter; all model output remains untrusted data."""
 
 import json
+import logging
 
 from django.conf import settings
 from django.core.cache import cache
 from django.utils import timezone
+
+logger = logging.getLogger(__name__)
 
 
 class VertexUnavailable(Exception):
@@ -65,7 +68,12 @@ def generate_json(*, system: str, prompt: str, schema: dict, max_output_tokens: 
         return parsed
     except Exception as exc:
         # Provider SDK exceptions may carry request/prompt details. Do not echo
-        # them to the user or logs; callers keep the existing offline behavior.
+        # their messages to the user or logs; keep only safe diagnostic metadata.
+        logger.warning(
+            "Vertex JSON generation failed (type=%s, code=%s)",
+            type(exc).__name__,
+            getattr(exc, "code", None),
+        )
         raise VertexUnavailable("Vertex AI request failed or returned invalid JSON.") from exc
 
 
@@ -95,4 +103,9 @@ def generate_audio_json(*, prompt: str, audio: bytes, mime_type: str, schema: di
             raise ValueError("Expected a JSON object.")
         return parsed
     except Exception as exc:
+        logger.warning(
+            "Vertex audio generation failed (type=%s, code=%s)",
+            type(exc).__name__,
+            getattr(exc, "code", None),
+        )
         raise VertexUnavailable("Vertex AI audio request failed or returned invalid JSON.") from exc

@@ -86,6 +86,8 @@ async function api(path: string, options: RequestInit = {}) {
   const method = (options.method ?? "GET").toUpperCase();
   const headers = new Headers(options.headers);
   headers.set("Content-Type", "application/json");
+  const bearerToken = localStorage.getItem("mindweave-bearer");
+  if (bearerToken) headers.set("Authorization", `Bearer ${bearerToken}`);
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 20000);
   try {
@@ -115,7 +117,7 @@ function Auth({
   theme,
   onToggleTheme,
 }: {
-  onLogin: (user: User) => void;
+  onLogin: (user: User, bearerToken: string) => void;
   theme: string;
   onToggleTheme: () => void;
 }) {
@@ -173,10 +175,17 @@ function Auth({
         );
         return;
       }
-      onLogin({ ...data.user, onboarding_complete: data.onboarding_complete });
+      if (typeof data.bearer_token !== "string" || !data.bearer_token) {
+        setError("MindWeave signed in but did not return an authentication token. Please try again.");
+        return;
+      }
+      onLogin(
+        { ...data.user, onboarding_complete: data.onboarding_complete },
+        data.bearer_token,
+      );
     } catch {
       setError(
-        "Could not reach MindWeave. Check that the backend is running on port 8007, then try again.",
+        "Could not reach MindWeave’s API. The service may be temporarily unavailable; please try again shortly.",
       );
     } finally {
       setBusy(false);
@@ -193,14 +202,25 @@ function Auth({
       const data = await response.json();
       if (!response.ok || !data.user) {
         setError(
-          "Demo accounts are not seeded yet. In backend/, run: .venv/bin/python manage.py seed_demo",
+          response.status === 503
+            ? "MindWeave’s API is temporarily unavailable. Please try again shortly."
+            : response.status === 403
+              ? "The sign-in security check failed. Refresh the page and try again."
+              : "Demo accounts are not available right now. Please try again later.",
         );
         return;
       }
-      onLogin({ ...data.user, onboarding_complete: data.onboarding_complete });
+      if (typeof data.bearer_token !== "string" || !data.bearer_token) {
+        setError("The demo signed in but did not return an authentication token. Please try again.");
+        return;
+      }
+      onLogin(
+        { ...data.user, onboarding_complete: data.onboarding_complete },
+        data.bearer_token,
+      );
     } catch {
       setError(
-        "Could not reach the demo server. Check that backend port 8007 is running.",
+        "Could not reach MindWeave’s API. The service may be temporarily unavailable; please try again shortly.",
       );
     } finally {
       setBusy(false);
@@ -3429,7 +3449,8 @@ function App() {
     return () => window.removeEventListener("hashchange", onHash);
   }, [user]);
   const logout = () =>
-    api("/api/v1/auth/logout/", { method: "POST" }).then(() => {
+    api("/api/v1/auth/logout/", { method: "POST" }).finally(() => {
+      localStorage.removeItem("mindweave-bearer");
       setUser(null);
       setData(null);
     });
@@ -3469,7 +3490,8 @@ function App() {
         onToggleTheme={() =>
           setTheme((value) => (value === "dark" ? "light" : "dark"))
         }
-        onLogin={(u) => {
+        onLogin={(u, bearerToken) => {
+          localStorage.setItem("mindweave-bearer", bearerToken);
           setUser(u);
           refresh();
         }}

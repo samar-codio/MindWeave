@@ -204,7 +204,8 @@ def register(request):
     with transaction.atomic():
         user = s.save(); MindProfile.objects.create(user=user)
     login(request, user)
-    return Response({"user": {"id": str(user.id), "email": user.email, "first_name": user.first_name}, "onboarding_complete": False}, status=201)
+    from .authentication import issue_bearer_token
+    return Response({"user": {"id": str(user.id), "email": user.email, "first_name": user.first_name}, "onboarding_complete": False, "bearer_token": issue_bearer_token(user)}, status=201)
 
 @api_view(["POST"])
 @permission_classes([AllowAny])
@@ -214,7 +215,8 @@ def login_view(request):
     user = s.validated_data["user"]
     profile, _ = MindProfile.objects.get_or_create(user=user)
     login(request, user)
-    return Response({"user": {"id": str(user.id), "email": user.email, "first_name": user.first_name}, "onboarding_complete": bool(profile.completed_at)})
+    from .authentication import issue_bearer_token
+    return Response({"user": {"id": str(user.id), "email": user.email, "first_name": user.first_name}, "onboarding_complete": bool(profile.completed_at), "bearer_token": issue_bearer_token(user)})
 
 @api_view(["POST"])
 def logout_view(request): logout(request); return Response(status=204)
@@ -542,8 +544,8 @@ def coach_messages(request):
             max_output_tokens=320,
         )
         model_reply = generated.get("reply")
-        if isinstance(model_reply, str) and model_reply.strip() and len(model_reply) <= 900:
-            reply = model_reply.strip()
+        if isinstance(model_reply, str) and model_reply.strip():
+            reply = model_reply.strip()[:900]
             provider_used = "vertex"
     except (VertexUnavailable, ValueError, TypeError):
         pass
