@@ -275,7 +275,7 @@ function Auth({
             ? "Already have an account? Sign in"
             : "New here? Create an account"}
         </button>
-        {import.meta.env.DEV && !registering && (
+        {!registering && (
           <div className="demo-entry">
             <span>Jump into the demo</span>
             <button
@@ -3169,6 +3169,72 @@ function ImpactPage() {
   );
 }
 
+function SideNav({
+  active,
+  user,
+  onLogout,
+  theme,
+  onToggleTheme,
+}: {
+  active: string;
+  user: User;
+  onLogout: () => void;
+  theme: string;
+  onToggleTheme: () => void;
+}) {
+  const items = [
+    { href: "#", label: "Today", icon: LayoutDashboard },
+    { href: "#plans", label: "Plans", icon: BookOpen },
+    { href: "#calendar", label: "Calendar", icon: CalendarDays },
+    { href: "#map", label: "Mind map", icon: Orbit },
+    { href: "#coach", label: "Coach", icon: MessageCircle },
+    { href: "#mind", label: "Your mind", icon: Sparkles },
+    { href: "#impact", label: "Proof of impact", icon: TrendingUp },
+    { href: "#profile", label: "Profile", icon: CircleUserRound },
+    { href: "#feedback", label: "Feedback", icon: Send },
+  ];
+  return (
+    <aside>
+      <a className="brand" href="#" aria-label="MindWeave home">
+        <span className="brand-mark">✦</span>
+        MindWeave
+      </a>
+      <nav aria-label="Primary navigation">
+        {items.map(({ href, label, icon: Icon }) => {
+          const isActive =
+            href === "#"
+              ? !active || active === "#"
+              : href === "#plans"
+                ? active === href || active.startsWith("#plans/")
+                : active === href;
+          return (
+            <a key={href} href={href} className={isActive ? "active" : ""}>
+              <Icon size={18} aria-hidden="true" />
+              <span>{label}</span>
+            </a>
+          );
+        })}
+      </nav>
+      <div className="aside-foot">
+        <strong>{user.first_name}</strong>
+        <br />
+        <small>{user.email}</small>
+      </div>
+      <div className="aside-actions">
+        <button className="theme-toggle" onClick={onToggleTheme}>
+          <span>
+            {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
+          </span>
+          {theme === "dark" ? "Light theme" : "Dark theme"}
+        </button>
+        <button className="logout" onClick={onLogout}>
+          <LogOut size={16} /> Sign out
+        </button>
+      </div>
+    </aside>
+  );
+}
+
 function App() {
   const [user, setUser] = useState<User | null>(null);
   const [data, setData] = useState<Dashboard | null>(null);
@@ -3428,6 +3494,7 @@ function App() {
   if (hash === "#map") return renderPage(<MindMapPage />);
   if (hash === "#coach") return renderPage(<CoachPage />);
   if (hash === "#mind") return renderPage(<MindPage />);
+  if (hash === "#impact") return renderPage(<ImpactPage />);
   if (hash === "#profile") return renderPage(<ProfilePage user={user} />);
   if (hash === "#feedback") return renderPage(<FeedbackPage />);
   if (hash === "#plans" || hash.startsWith("#plans/"))

@@ -100,7 +100,7 @@ class Command(BaseCommand):
                 if insight:
                     # Place the seeded adaptation between the 14 baseline samples
                     # and the later follow-ups so the impact view has a real timeline.
-                    ProfileInsight.objects.filter(pk=insight["id"]).update(created_at=now-timedelta(days=4))
+                    ProfileInsight.objects.filter(pk=insight["id"]).update(created_at=now-timedelta(days=3))
                 profile.refresh_from_db()
                 follow_ups = [(3, "done"), (2, "done" if name == "Ahmad" else "partial"), (1, "done")]
                 for day, outcome in follow_ups:

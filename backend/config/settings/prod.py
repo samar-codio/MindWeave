@@ -12,8 +12,18 @@ ALLOWED_HOSTS = [host.strip() for host in os.getenv("DJANGO_ALLOWED_HOSTS", "").
 CSRF_TRUSTED_ORIGINS = [origin.strip() for origin in os.getenv("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",") if origin.strip()]
 if not ALLOWED_HOSTS or not CSRF_TRUSTED_ORIGINS:
     raise ImproperlyConfigured("Set DJANGO_ALLOWED_HOSTS and DJANGO_CSRF_TRUSTED_ORIGINS for production.")
-if DATABASES["default"]["ENGINE"] != "django.db.backends.postgresql":
-    raise ImproperlyConfigured("Production requires PostgreSQL. Configure Cloud SQL connection settings.")
+
+# Use PostgreSQL when Cloud SQL env-vars are present; otherwise fall back to
+# SQLite at /data/mindweave.sqlite3 (backed by a Cloud Run volume mount for
+# demo / personal deployments that do not need a Cloud SQL instance).
+if os.getenv("DB_NAME"):
+    if DATABASES["default"]["ENGINE"] != "django.db.backends.postgresql":
+        raise ImproperlyConfigured("DB_NAME is set but database engine is not postgresql.")
+else:
+    import pathlib
+    _data_dir = pathlib.Path(os.getenv("SQLITE_DIR", "/data"))
+    _data_dir.mkdir(parents=True, exist_ok=True)
+    DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": _data_dir / "mindweave.sqlite3"}}
 
 MIDDLEWARE.insert(1, "whitenoise.middleware.WhiteNoiseMiddleware")
 STATIC_ROOT = BASE_DIR / "staticfiles"
